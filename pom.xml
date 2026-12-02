@@ -134,6 +134,22 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- ===== AWS 3-tier: Redis cache (M4) + session phân tán (M2) =====
+             Mặc định KHÔNG dùng Redis (store-type=none, cache NoOp) nên app vẫn chạy không cần Redis.
+             Bật qua biến môi trường khi deploy có ElastiCache. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-cache</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.session</groupId>
+            <artifactId>spring-session-data-redis</artifactId>
+        </dependency>
+
         <!-- ===== Cloudinary (upload ảnh/video) ===== -->
         <dependency>
             <groupId>com.cloudinary</groupId>

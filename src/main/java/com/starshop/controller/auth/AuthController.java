@@ -25,23 +25,44 @@ public class AuthController {
         return "auth/login";
     }
 
+    /** Trang chọn luồng đăng ký: Khách hàng hoặc Người bán. */
     @GetMapping("/register")
-    public String registerPage(Model model) {
-        model.addAttribute("form", new RegisterRequest());
-        return "auth/register";
+    public String registerChoice() {
+        return "auth/register-choice";
+    }
+
+    /** Luồng đăng ký Khách hàng (USER) — trang riêng. */
+    @GetMapping("/register/customer")
+    public String registerCustomer(Model model) {
+        RegisterRequest form = new RegisterRequest();
+        form.setAccountType("USER");
+        model.addAttribute("form", form);
+        return "auth/register-customer";
+    }
+
+    /** Luồng đăng ký Người bán (VENDOR) — trang riêng. */
+    @GetMapping("/register/seller")
+    public String registerSeller(Model model) {
+        RegisterRequest form = new RegisterRequest();
+        form.setAccountType("VENDOR");
+        model.addAttribute("form", form);
+        return "auth/register-seller";
     }
 
     @PostMapping("/register")
     public String register(@Valid @ModelAttribute("form") RegisterRequest form,
                            BindingResult binding, Model model) {
-        if (binding.hasErrors()) return "auth/register";
+        String formView = form.isVendor() ? "auth/register-seller" : "auth/register-customer";
+        if (binding.hasErrors()) return formView;
+        String demoOtp;
         try {
-            authService.register(form);
+            demoOtp = authService.register(form);
         } catch (IllegalArgumentException ex) {
             model.addAttribute("error", ex.getMessage());
-            return "auth/register";
+            return formView;
         }
         model.addAttribute("email", form.getEmail());
+        if (demoOtp != null) model.addAttribute("demoOtp", demoOtp); // chế độ demo: hiện OTP ngay
         return "auth/verify-otp";
     }
 
@@ -63,8 +84,9 @@ public class AuthController {
 
     @PostMapping("/forgot")
     public String forgot(@RequestParam String email, Model model) {
-        authService.requestPasswordReset(email);
+        String demoOtp = authService.requestPasswordReset(email);
         model.addAttribute("email", email);
+        if (demoOtp != null) model.addAttribute("demoOtp", demoOtp); // chế độ demo: hiện OTP ngay
         return "auth/reset"; // luôn sang bước nhập OTP (không tiết lộ email có tồn tại hay không)
     }
 

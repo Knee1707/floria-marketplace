@@ -46,6 +46,8 @@ public class SecurityConfig {
                 // Tài nguyên tĩnh + trang khách (Guest)
                 .requestMatchers("/", "/home", "/products/**", "/stores/**",
                                  "/auth/**", "/webjars/**", "/assets/**", "/css/**", "/js/**", "/error").permitAll()
+                // Endpoint vận hành cho kiến trúc AWS 3-tier (ALB health check + load test k6, không đăng nhập)
+                .requestMatchers("/health", "/instance", "/cpu", "/report").permitAll()
                 // Khu vực theo role
                 .requestMatchers("/admin/**").hasRole("ADMIN")
                 .requestMatchers("/manager/**").hasAnyRole("ADMIN", "MANAGER")

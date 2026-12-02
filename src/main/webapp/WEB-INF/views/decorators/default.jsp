@@ -88,6 +88,9 @@
 
 <footer class="text-center muted" style="padding:var(--space-8) 0;border-top:1px solid var(--color-border)">
   <small>Floria &copy; 2026 — Đồ án Lập trình web (Spring Boot)</small>
+  <c:if test="${not empty instanceId}">
+    <br><small style="opacity:.6">served by <b>${instanceId}</b> · AZ <b>${az}</b></small>
+  </c:if>
 </footer>
 
 <script src="${ctx}/webjars/bootstrap/5.3.3/js/bootstrap.bundle.min.js"></script>

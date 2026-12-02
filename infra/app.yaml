@@ -1,0 +1,198 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  StarShop tang ung dung (R2+R4): ALB internet-facing, Launch Template (AL2023,
+  IMDSv2 bat buoc), Auto Scaling Group min2/desired2/max6, step scaling theo CPU,
+  health check /health. Import tu network + database stack.
+
+Parameters:
+  NetworkStackName:
+    Type: String
+    Description: Ten stack mang (vd starshop-net).
+  DatabaseStackName:
+    Type: String
+    Description: Ten stack DB (vd starshop-db).
+  AppBucket:
+    Type: String
+    Description: S3 bucket chua file war.
+  AppVersion:
+    Type: String
+    Description: Ten object war trong bucket (vd starshop-1.0.0.war).
+  InstanceType:
+    Type: String
+    Default: t3.micro
+  DbName:
+    Type: String
+    Default: starshop
+  DbUser:
+    Type: String
+    Default: postgres
+  DbPassword:
+    Type: String
+    NoEcho: true
+    Description: Mat khau RDS (trung voi database stack).
+  SessionStoreType:
+    Type: String
+    Default: none
+    AllowedValues: [none, redis]
+    Description: M2 - 'redis' de session nam tren ElastiCache (stateless app).
+  CacheEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: M4 - bat cache /report tren Redis.
+  RedisHost:
+    Type: String
+    Default: ''
+    Description: Endpoint ElastiCache (de trong neu khong dung Redis).
+  LatestAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI Amazon Linux 2023 moi nhat (lay tu SSM Public Parameter).
+
+Resources:
+  # ---- IAM role: cho EC2 doc war tu S3 + SSM + day metric ----
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: read-war-from-s3
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:GetObject']
+                Resource: !Sub 'arn:aws:s3:::${AppBucket}/*'
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # ---- ALB ----
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets: !Split [',', !ImportValue { 'Fn::Sub': '${NetworkStackName}-PublicSubnets' }]
+      SecurityGroups:
+        - !ImportValue { 'Fn::Sub': '${NetworkStackName}-AlbSgId' }
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !ImportValue { 'Fn::Sub': '${NetworkStackName}-VpcId' }
+      Port: 8080
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher: { HttpCode: '200' }
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # ---- Launch Template (IMDSv2 bat buoc, user-data cai + chay war) ----
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmi
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: { Arn: !GetAtt InstanceProfile.Arn }
+        SecurityGroupIds:
+          - !ImportValue { 'Fn::Sub': '${NetworkStackName}-AppSgId' }
+        Monitoring: { Enabled: true }
+        MetadataOptions:
+          HttpTokens: required          # bat buoc IMDSv2 (R2)
+          HttpEndpoint: enabled
+        UserData:
+          Fn::Base64: !Sub
+            - |
+              #!/bin/bash
+              set -euxo pipefail
+              dnf install -y java-17-amazon-corretto-headless awscli
+              mkdir -p /opt/starshop
+              aws s3 cp "s3://${AppBucket}/${AppVersion}" /opt/starshop/starshop.war
+              cat >/etc/starshop.env <<EOF
+              SERVER_PORT=8080
+              DB_HOST=${DbHost}
+              DB_PORT=${DbPort}
+              DB_NAME=${DbName}
+              DB_USER=${DbUser}
+              DB_PASSWORD=${DbPassword}
+              SESSION_STORE_TYPE=${SessionStoreType}
+              CACHE_ENABLED=${CacheEnabled}
+              REDIS_HOST=${RedisHost}
+              REDIS_PORT=6379
+              EOF
+              chmod 600 /etc/starshop.env
+              cat >/etc/systemd/system/starshop.service <<'UNIT'
+              [Unit]
+              Description=StarShop Spring Boot
+              After=network.target
+              [Service]
+              EnvironmentFile=/etc/starshop.env
+              ExecStart=/usr/bin/java -jar /opt/starshop/starshop.war
+              SuccessExitStatus=143
+              Restart=always
+              RestartSec=5
+              User=ec2-user
+              [Install]
+              WantedBy=multi-user.target
+              UNIT
+              systemctl daemon-reload
+              systemctl enable --now starshop.service
+            - DbHost: !ImportValue { 'Fn::Sub': '${DatabaseStackName}-DbEndpoint' }
+              DbPort: !ImportValue { 'Fn::Sub': '${DatabaseStackName}-DbPort' }
+
+  # ---- Auto Scaling Group ----
+  Asg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      VPCZoneIdentifier: !Split [',', !ImportValue { 'Fn::Sub': '${NetworkStackName}-AppSubnets' }]
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: '2'
+      DesiredCapacity: '2'
+      MaxSize: '6'
+      TargetGroupARNs: [!Ref TargetGroup]
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 180
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}-app', PropagateAtLaunch: true }
+
+  # ---- Scaling theo CPU trung binh (R4) ----
+  ScaleUpPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref Asg
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 60.0        # giu CPU trung binh ~60%, tu them/bot may
+        DisableScaleIn: false
+
+Outputs:
+  AlbDnsName:
+    Description: Dia chi public cua ung dung (mo trong trinh duyet / tro k6 vao day).
+    Value: !GetAtt Alb.DNSName
+    Export: { Name: !Sub '${AWS::StackName}-AlbDnsName' }

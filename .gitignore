@@ -14,6 +14,7 @@ target/
 # Bí mật môi trường - KHÔNG commit
 .env
 application-local.yml
+secrets.yml
 
 # Tài liệu & ảnh xuất (không commit binary nặng vào repo mã nguồn)
 *.docx

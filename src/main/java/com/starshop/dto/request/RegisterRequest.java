@@ -19,4 +19,15 @@ public class RegisterRequest {
 
     @NotBlank
     private String fullName;
+
+    /** Luồng đăng ký: "USER" = mua hàng, "VENDOR" = người bán (mở cửa hàng). */
+    private String accountType = "USER";
+
+    /** Tên cửa hàng — bắt buộc khi đăng ký theo luồng người bán (VENDOR). */
+    private String storeName;
+
+    /** Có phải luồng người bán không. */
+    public boolean isVendor() {
+        return "VENDOR".equalsIgnoreCase(accountType);
+    }
 }
