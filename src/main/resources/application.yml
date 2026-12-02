@@ -7,10 +7,20 @@ spring:
     name: starshop
 
   datasource:
-    url: jdbc:postgresql://localhost:5432/starshop
+    # Dựng URL từ biến môi trường để deploy lên EC2/RDS (mục 6 README). Mặc định trỏ localhost khi chạy local.
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:starshop}
     username: ${DB_USER:postgres}
-    password: ${DB_PASS:postgres}
+    password: ${DB_PASSWORD:${DB_PASS:postgres}}
     driver-class-name: org.postgresql.Driver
+
+  # ===== AWS 3-tier (mặc định TẮT để chạy local không cần Redis) =====
+  # M2: chuyển session sang Redis -> đặt SESSION_STORE_TYPE=redis + REDIS_HOST khi có ElastiCache.
+  session:
+    store-type: ${SESSION_STORE_TYPE:none}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
 
   jpa:
     hibernate:
@@ -49,6 +59,16 @@ spring:
 
 server:
   port: 8080
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true     # ép UTF-8 cho request/response (sửa lỗi tiếng Việt ở form multipart)
+
+# ===== AWS 3-tier: bật/tắt cache Redis cho /report (M4) =====
+app:
+  cache:
+    enabled: ${CACHE_ENABLED:false}
 
 # ===== Cấu hình riêng của StarShop =====
 starshop:

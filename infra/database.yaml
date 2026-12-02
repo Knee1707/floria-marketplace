@@ -1,0 +1,99 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  StarShop tang du lieu (R3): RDS PostgreSQL o subnet private 2 AZ,
+  tuy chon ElastiCache Redis (M2 session + M4 cache). Import tu network stack.
+
+Parameters:
+  NetworkStackName:
+    Type: String
+    Description: Ten stack mang (vd starshop-net) de ImportValue subnet/SG.
+  DbName:
+    Type: String
+    Default: starshop
+  DbUser:
+    Type: String
+    Default: postgres
+  DbPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: Mat khau master RDS (nhap luc tao stack, khong luu trong repo).
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+  DbAllocatedStorage:
+    Type: Number
+    Default: 20
+  MultiAz:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Bat Multi-AZ cho RDS (HA tang DB). Mac dinh tat de tiet kiem.
+  EnableRedis:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Tao ElastiCache Redis cho M2/M4. Mac dinh tat.
+
+Conditions:
+  UseRedis: !Equals [!Ref EnableRedis, 'true']
+
+Resources:
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: StarShop RDS private subnets
+      SubnetIds: !Split [',', !ImportValue { 'Fn::Sub': '${NetworkStackName}-DbSubnets' }]
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: '16.4'
+      DBName: !Ref DbName
+      MasterUsername: !Ref DbUser
+      MasterUserPassword: !Ref DbPassword
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: !Ref DbAllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: !Ref MultiAz
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups:
+        - !ImportValue { 'Fn::Sub': '${NetworkStackName}-DbSgId' }
+      BackupRetentionPeriod: 7
+      DeletionProtection: false
+
+  # ---- ElastiCache Redis (tuy chon, cho M2/M4) ----
+  RedisSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Condition: UseRedis
+    Properties:
+      Description: StarShop Redis private subnets
+      SubnetIds: !Split [',', !ImportValue { 'Fn::Sub': '${NetworkStackName}-AppSubnets' }]
+
+  Redis:
+    Type: AWS::ElastiCache::CacheCluster
+    Condition: UseRedis
+    Properties:
+      Engine: redis
+      CacheNodeType: cache.t3.micro
+      NumCacheNodes: 1
+      CacheSubnetGroupName: !Ref RedisSubnetGroup
+      VpcSecurityGroupIds:
+        - !ImportValue { 'Fn::Sub': '${NetworkStackName}-RedisSgId' }
+
+Outputs:
+  DbEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+    Export: { Name: !Sub '${AWS::StackName}-DbEndpoint' }
+  DbPort:
+    Value: !GetAtt Database.Endpoint.Port
+    Export: { Name: !Sub '${AWS::StackName}-DbPort' }
+  RedisEndpoint:
+    Condition: UseRedis
+    Value: !GetAtt Redis.RedisEndpoint.Address
+    Export: { Name: !Sub '${AWS::StackName}-RedisEndpoint' }
