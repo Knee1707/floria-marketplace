@@ -1,0 +1,42 @@
+# M10: build starshop.war on every push to main and publish it as a GitHub release.
+# AWS pulls the release (Lambda web3tier-deploy), so no AWS key is stored here.
+name: release-war
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'pom.xml', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-war
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Build
+        run: mvn -B package
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          cd target
+          echo "$TAG $(sha256sum starshop.war | cut -d' ' -f1)" > version.txt
+          cat version.txt
+          gh release create "$TAG" starshop.war version.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "$TAG" --notes "Commit $GITHUB_SHA"
