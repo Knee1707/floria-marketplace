@@ -1,0 +1,9 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::web3tier-app-artifacts-20261205/*"},
+    {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::web3tier-app-artifacts-20261205"},
+    {"Effect": "Allow", "Action": "autoscaling:StartInstanceRefresh", "Resource": "arn:aws:autoscaling:ap-southeast-2:*:autoScalingGroup:*:autoScalingGroupName/web3tier-app-asg"},
+    {"Effect": "Allow", "Action": "autoscaling:DescribeInstanceRefreshes", "Resource": "*"}
+  ]
+}

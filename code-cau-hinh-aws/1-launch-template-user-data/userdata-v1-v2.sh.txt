@@ -1,0 +1,57 @@
+#!/bin/bash
+cat <<'EOF' > /opt/demo_app.py
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import urllib.request
+
+def get_metadata(path):
+    token_req = urllib.request.Request(
+        "http://169.254.169.254/latest/api/token",
+        method="PUT",
+        headers={"X-aws-ec2-metadata-token-ttl-seconds": "21600"},
+    )
+    with urllib.request.urlopen(token_req, timeout=2) as r:
+        token = r.read().decode()
+    req = urllib.request.Request(
+        f"http://169.254.169.254/latest/meta-data/{path}",
+        headers={"X-aws-ec2-metadata-token": token},
+    )
+    with urllib.request.urlopen(req, timeout=2) as r:
+        return r.read().decode()
+
+INSTANCE_ID = get_metadata("instance-id")
+AZ = get_metadata("placement/availability-zone")
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"OK\n")
+            return
+        body = f"Hello from web3tier!\nInstance ID: {INSTANCE_ID}\nAvailability Zone: {AZ}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("X-Instance-Id", INSTANCE_ID)
+        self.send_header("X-AZ", AZ)
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("0.0.0.0", 3000), Handler).serve_forever()
+EOF
+
+cat <<'EOF' > /etc/systemd/system/demo-app.service
+[Unit]
+Description=Web3tier Demo App
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/demo_app.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now demo-app.service

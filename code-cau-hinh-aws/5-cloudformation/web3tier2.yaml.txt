@@ -1,0 +1,469 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  M1 - Ha tang web 3 tang chiu tai cao (VPC -> ALB -> Auto Scaling EC2 -> RDS PostgreSQL),
+  kem ElastiCache Redis (ho tro M2 session va M4 cache). Dung va xoa bang mot lenh.
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: web3tier
+    Description: Tien to dat ten tai nguyen.
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+  AppInstanceType:
+    Type: String
+    Default: t3.micro
+  DBInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+  DBName:
+    Type: String
+    Default: web3tier
+  DBUser:
+    Type: String
+    Default: postgres
+  DBAllocatedStorage:
+    Type: Number
+    Default: 20
+  CacheNodeType:
+    Type: String
+    Default: cache.t4g.micro
+  AppArtifactBucket:
+    Type: String
+    Description: Ten S3 bucket chua file starshop.war.
+    Default: web3tier-app-artifacts-20261205
+  AppArtifactKey:
+    Type: String
+    Default: starshop.war
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI Amazon Linux 2023 moi nhat (lay tu SSM Public Parameter).
+  SessionBackend:
+    Type: String
+    Default: memory
+    AllowedValues: [memory, redis]
+    Description: memory = session trong app + sticky (phan bat buoc); redis = M2.
+  CacheEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Bat cache /report bang Redis (M4).
+  MinSize:
+    Type: Number
+    Default: 2
+  MaxSize:
+    Type: Number
+    Default: 3
+  DesiredCapacity:
+    Type: Number
+    Default: 2
+
+Conditions:
+  UseRedisSession: !Equals [!Ref SessionBackend, redis]
+  UseStickiness: !Equals [!Ref SessionBackend, memory]
+
+Mappings: {}
+
+Resources:
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-vpc' }]
+
+  Igw:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-igw' }]
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref Igw
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-public1' }]
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-public2' }]
+
+  AppSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-app1' }]
+  AppSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.12.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-app2' }]
+
+  DbSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.21.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-db1' }]
+  DbSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.22.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-db2' }]
+
+  Eip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt Eip.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-nat' }]
+
+  PublicRt:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-public-rt' }]
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties:
+      RouteTableId: !Ref PublicRt
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Igw
+  PublicAssoc1:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PublicRt, SubnetId: !Ref PublicSubnet1 }
+  PublicAssoc2:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PublicRt, SubnetId: !Ref PublicSubnet2 }
+
+  PrivateRt:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-private-rt' }]
+  PrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRt
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref Nat
+  AppAssoc1:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PrivateRt, SubnetId: !Ref AppSubnet1 }
+  AppAssoc2:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PrivateRt, SubnetId: !Ref AppSubnet2 }
+  DbAssoc1:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PrivateRt, SubnetId: !Ref DbSubnet1 }
+  DbAssoc2:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref PrivateRt, SubnetId: !Ref DbSubnet2 }
+
+  AlbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB - allow HTTP from internet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-alb-sg' }]
+  AppSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App EC2 - allow app port from ALB only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 3000, ToPort: 3000, SourceSecurityGroupId: !Ref AlbSg }
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-app-sg' }]
+  DbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: DB - allow 5432 from app only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref AppSg }
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-db-sg' }]
+  RedisSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Redis - allow 6379 from app only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 6379, ToPort: 6379, SourceSecurityGroupId: !Ref AppSg }
+      Tags: [{ Key: Name, Value: !Sub '${EnvName}-redis-sg' }]
+
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${EnvName}-db-secret'
+      Description: Mat khau master cua RDS PostgreSQL
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username":"${DBUser}"}'
+        GenerateStringKey: password
+        PasswordLength: 20
+        ExcludeCharacters: '"@/\ '''
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub '${EnvName} db subnets'
+      SubnetIds: [!Ref DbSubnet1, !Ref DbSubnet2]
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub '${EnvName}-db'
+      Engine: postgres
+      EngineVersion: '18.3'
+      DBInstanceClass: !Ref DBInstanceClass
+      AllocatedStorage: !Ref DBAllocatedStorage
+      DBName: !Ref DBName
+      MasterUsername: !Ref DBUser
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbSecret}::password}}'
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSg]
+      MultiAZ: false
+      PubliclyAccessible: false
+      StorageType: gp3
+      BackupRetentionPeriod: 0
+
+  CacheSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: !Sub '${EnvName} redis subnets'
+      SubnetIds: [!Ref AppSubnet1, !Ref AppSubnet2]
+  Redis:
+    Type: AWS::ElastiCache::CacheCluster
+    Properties:
+      ClusterName: !Sub '${EnvName}-redis'
+      Engine: redis
+      CacheNodeType: !Ref CacheNodeType
+      NumCacheNodes: 1
+      CacheSubnetGroupName: !Ref CacheSubnetGroup
+      VpcSecurityGroupIds: [!Ref RedisSg]
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - { Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: app-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Effect: Allow, Action: [s3:GetObject], Resource: !Sub 'arn:aws:s3:::${AppArtifactBucket}/*' }
+              - { Effect: Allow, Action: [secretsmanager:GetSecretValue], Resource: !Ref DbSecret }
+              - { Effect: Allow, Action: [elasticache:DescribeCacheClusters], Resource: '*' }
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${EnvName}-alb'
+      Type: application
+      Scheme: internet-facing
+      Subnets: [!Ref PublicSubnet1, !Ref PublicSubnet2]
+      SecurityGroups: [!Ref AlbSg]
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${EnvName}-app-tg'
+      VpcId: !Ref Vpc
+      Port: 3000
+      Protocol: HTTP
+      TargetType: instance
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: stickiness.enabled
+          Value: !If [UseStickiness, 'true', 'false']
+        - { Key: stickiness.type, Value: lb_cookie }
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - { Type: forward, TargetGroupArn: !Ref TargetGroup }
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub '${EnvName}-lt'
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref AppInstanceType
+        IamInstanceProfile: { Arn: !GetAtt InstanceProfile.Arn }
+        SecurityGroupIds: [!Ref AppSg]
+        MetadataOptions: { HttpTokens: required }
+        UserData:
+          Fn::Base64: !Sub
+            - |
+              set -xe
+              dd if=/dev/zero of=/swapfile bs=1M count=2048
+              chmod 600 /swapfile; mkswap /swapfile; swapon /swapfile
+              dnf -y install java-17-amazon-corretto-headless jq
+              SECRET=$(aws secretsmanager get-secret-value --secret-id ${SecretArn} --region ${Region} --query SecretString --output text)
+              DB_PASSWORD=$(echo "$SECRET" | jq -r .password)
+              DB_USER=$(echo "$SECRET" | jq -r .username)
+              SESSION_STORE_TYPE=${SessionStoreType}
+              CACHE_ENABLED=${CacheEnabledV}
+              if [ "$SESSION_STORE_TYPE" = "redis" ] || [ "$CACHE_ENABLED" = "true" ]; then
+                REDIS_HOST=$(aws elasticache describe-cache-clusters --cache-cluster-id ${EnvName}-redis --show-cache-node-info --region ${Region} --query 'CacheClusters[0].CacheNodes[0].Endpoint.Address' --output text)
+                EXCLUDE=""
+              else
+                REDIS_HOST=localhost
+                EXCLUDE="SPRING_AUTOCONFIGURE_EXCLUDE=org.springframework.boot.autoconfigure.session.SessionAutoConfiguration"
+              fi
+              aws s3 cp s3://${Bucket}/${Key} /opt/starshop.war --region ${Region}
+              cat >/etc/starshop.env <<EOF
+              SERVER_PORT=3000
+              SPRING_DATASOURCE_URL=jdbc:postgresql://${DbHost}:5432/${DbNameV}?sslmode=require
+              DB_USER=$DB_USER
+              DB_PASSWORD=$DB_PASSWORD
+              JAVA_TOOL_OPTIONS=-Xmx384m -Xms128m -XX:MaxMetaspaceSize=192m -Xss512k -XX:+UseSerialGC
+              SESSION_STORE_TYPE=$SESSION_STORE_TYPE
+              REDIS_HOST=$REDIS_HOST
+              REDIS_PORT=6379
+              CACHE_ENABLED=$CACHE_ENABLED
+              $EXCLUDE
+              EOF
+              cat >/etc/systemd/system/starshop.service <<'UNIT'
+              [Unit]
+              Description=StarShop
+              After=network.target
+              [Service]
+              EnvironmentFile=/etc/starshop.env
+              ExecStart=/usr/bin/java -jar /opt/starshop.war
+              Restart=always
+              User=root
+              [Install]
+              WantedBy=multi-user.target
+              UNIT
+              systemctl daemon-reload
+              systemctl enable --now starshop
+            - SecretArn: !Ref DbSecret
+              Region: !Ref AWS::Region
+              Bucket: !Ref AppArtifactBucket
+              Key: !Ref AppArtifactKey
+              DbHost: !GetAtt Database.Endpoint.Address
+              DbNameV: !Ref DBName
+              SessionStoreType: !If [UseRedisSession, redis, none]
+              CacheEnabledV: !Ref CacheEnabled
+
+  Asg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub '${EnvName}-app-asg'
+      MinSize: !Ref MinSize
+      MaxSize: !Ref MaxSize
+      DesiredCapacity: !Ref DesiredCapacity
+      VPCZoneIdentifier: [!Ref AppSubnet1, !Ref AppSubnet2]
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      TargetGroupARNs: [!Ref TargetGroup]
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 180
+      Tags:
+        - { Key: Name, Value: !Sub '${EnvName}-app', PropagateAtLaunch: true }
+
+  ScaleOutPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref Asg
+      PolicyType: StepScaling
+      AdjustmentType: ChangeInCapacity
+      StepAdjustments:
+        - { MetricIntervalLowerBound: 0, ScalingAdjustment: 1 }
+  ScaleInPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref Asg
+      PolicyType: StepScaling
+      AdjustmentType: ChangeInCapacity
+      StepAdjustments:
+        - { MetricIntervalUpperBound: 0, ScalingAdjustment: -1 }
+  CpuHighAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${EnvName}-cpu-high'
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{ Name: AutoScalingGroupName, Value: !Ref Asg }]
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 70
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions: [!Ref ScaleOutPolicy]
+  CpuLowAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${EnvName}-cpu-low'
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{ Name: AutoScalingGroupName, Value: !Ref Asg }]
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 30
+      ComparisonOperator: LessThanThreshold
+      AlarmActions: [!Ref ScaleInPolicy]
+
+Outputs:
+  AlbDnsName:
+    Description: Dia chi truy cap ung dung
+    Value: !Sub 'http://${Alb.DNSName}'
+  DbEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  RedisEndpoint:
+    Value: !GetAtt Redis.RedisEndpoint.Address
+  AppSecurityGroupId:
+    Value: !Ref AppSg
+  VpcId:
+    Value: !Ref Vpc
+  DbSecretArn:
+    Value: !Ref DbSecret
+

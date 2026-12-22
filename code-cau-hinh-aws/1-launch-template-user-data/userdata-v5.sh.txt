@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euxo pipefail
+
+APP_DIR=/opt/starshop
+APP_WAR="$APP_DIR/starshop.war"
+REGION="ap-southeast-2"
+S3_BUCKET="web3tier-app-artifacts-20261205"
+APP_VERSION="starshop.war"
+DB_HOST="web3tier-db.cbwmmycq69jq.ap-southeast-2.rds.amazonaws.com"
+DB_PORT="5432"
+DB_NAME="web3tier"
+SECRET_ARN="arn:aws:secretsmanager:ap-southeast-2:<ACCOUNT_ID>:secret:rds!db-1dfa1a3a-5177-454f-a20b-6e8f7351ef2a-lzGukR"
+
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+dnf install -y java-17-amazon-corretto-headless jq unzip
+
+curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+cd /tmp && unzip -q -o awscliv2.zip && ./aws/install --update
+AWS=/usr/local/bin/aws
+
+SECRET_JSON=$("$AWS" secretsmanager get-secret-value --region "$REGION" \
+  --secret-id "$SECRET_ARN" --query SecretString --output text)
+DB_USER=$(echo "$SECRET_JSON" | jq -r .username)
+DB_PASSWORD=$(echo "$SECRET_JSON" | jq -r .password)
+
+mkdir -p "$APP_DIR"
+"$AWS" s3 cp "s3://${S3_BUCKET}/${APP_VERSION}" "$APP_WAR" --region "$REGION"
+
+cat >/etc/starshop.env <<EOF
+SERVER_PORT=3000
+SPRING_DATASOURCE_URL=jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require
+DB_HOST=${DB_HOST}
+DB_PORT=${DB_PORT}
+DB_NAME=${DB_NAME}
+DB_USER=${DB_USER}
+DB_PASSWORD=${DB_PASSWORD}
+SESSION_STORE_TYPE=none
+CACHE_ENABLED=false
+SPRING_AUTOCONFIGURE_EXCLUDE=org.springframework.boot.autoconfigure.session.SessionAutoConfiguration
+JAVA_TOOL_OPTIONS=-Xmx384m -Xms128m -XX:MaxMetaspaceSize=192m -Xss512k -XX:+UseSerialGC
+EOF
+chmod 600 /etc/starshop.env
+
+cat >/etc/systemd/system/starshop.service <<'EOF'
+[Unit]
+Description=StarShop Spring Boot (web3tier)
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/starshop.env
+ExecStart=/usr/bin/java -jar /opt/starshop/starshop.war
+SuccessExitStatus=143
+Restart=always
+RestartSec=5
+User=ec2-user
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+chown -R ec2-user:ec2-user "$APP_DIR"
+systemctl daemon-reload
+systemctl enable --now starshop.service

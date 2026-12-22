@@ -1,0 +1,74 @@
+import hashlib
+import os
+import re
+import urllib.error
+import urllib.request
+
+import boto3
+
+REPO = os.environ["REPO"]
+BUCKET = os.environ["BUCKET"]
+ASG = os.environ["ASG"]
+BASE = os.environ.get("BASE_URL", "https://github.com") + f"/{REPO}/releases"
+MARKER = "deployed-release.txt"
+WAR = "/tmp/starshop.war"
+ACTIVE = {"Pending", "InProgress", "Cancelling", "RollbackInProgress", "Baking"}
+
+s3 = boto3.client("s3")
+asg = boto3.client("autoscaling")
+
+def latest_release():
+    try:
+        with urllib.request.urlopen(f"{BASE}/latest/download/version.txt", timeout=15) as r:
+            tag, sha = r.read(200).decode().split()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    if not re.fullmatch(r"build-\d+", tag) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError("version.txt has an unexpected format")
+    return tag, sha
+
+def deployed_release():
+    try:
+        return s3.get_object(Bucket=BUCKET, Key=MARKER)["Body"].read().decode().strip()
+    except s3.exceptions.NoSuchKey:
+        return None
+
+def download(tag, sha):
+    h = hashlib.sha256()
+    with urllib.request.urlopen(f"{BASE}/download/{tag}/starshop.war", timeout=30) as r, open(WAR, "wb") as f:
+        while chunk := r.read(1024 * 1024):
+            h.update(chunk)
+            f.write(chunk)
+    if h.hexdigest() != sha:
+        raise ValueError("sha256 of the downloaded war does not match version.txt")
+
+def lambda_handler(event, context):
+    rel = latest_release()
+    if rel is None:
+        return report("no release yet")
+    tag, sha = rel
+    if deployed_release() == tag:
+        return report(f"{tag} is already deployed")
+
+    last = asg.describe_instance_refreshes(AutoScalingGroupName=ASG, MaxRecords=1)["InstanceRefreshes"]
+    if last and last[0]["Status"] in ACTIVE:
+        return report(f"{tag} is waiting: another instance refresh is running")
+
+    download(tag, sha)
+    s3.upload_file(WAR, BUCKET, f"releases/{tag}.war")
+    s3.upload_file(WAR, BUCKET, "starshop.war")
+    os.remove(WAR)
+    refresh = asg.start_instance_refresh(
+        AutoScalingGroupName=ASG,
+        Preferences={"MinHealthyPercentage": 100, "MaxHealthyPercentage": 110,
+                     "InstanceWarmup": 120, "SkipMatching": False},
+    )["InstanceRefreshId"]
+
+    s3.put_object(Bucket=BUCKET, Key=MARKER, Body=tag.encode())
+    return report(f"deploying {tag}, instance refresh {refresh}")
+
+def report(message):
+    print(message)
+    return message

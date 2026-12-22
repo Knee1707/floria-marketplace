@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euxo pipefail
+swapon /swapfile 2>/dev/null || true
+DB_PASSWORD=$(/usr/local/bin/aws ssm get-parameter --name "/web3tier/db/password" \
+  --with-decryption --region ap-southeast-2 --query "Parameter.Value" --output text)
+sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=${DB_PASSWORD}|" /etc/starshop.env
+chmod 600 /etc/starshop.env
+systemctl restart starshop.service
