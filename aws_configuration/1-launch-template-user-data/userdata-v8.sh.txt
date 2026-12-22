@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+AWS=/usr/local/bin/aws
+R=ap-southeast-2
+E=/etc/starshop.env
+systemctl stop starshop.service || true
+swapon /swapfile 2>/dev/null || true
+
+$AWS s3 cp s3://web3tier-app-artifacts-20261205/starshop.war /opt/starshop/starshop.war.new --region $R --only-show-errors
+chown ec2-user:ec2-user /opt/starshop/starshop.war.new
+mv -f /opt/starshop/starshop.war.new /opt/starshop/starshop.war
+
+get() { $AWS ssm get-parameter --name "$1" --with-decryption --region $R --query Parameter.Value --output text; }
+put() { printf '%s="%s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"$`]/\\&/g')" >> $E; }
+DB_PASSWORD=$(get /web3tier/db/password)
+JWT_SECRET=$(get /web3tier/jwt/secret)
+sed -i -e '/^DB_PASSWORD=/d' -e '/^JWT_SECRET=/d' -e '$a\' $E
+put DB_PASSWORD "$DB_PASSWORD"
+put JWT_SECRET "$JWT_SECRET"
+chmod 600 $E
+systemctl start starshop.service

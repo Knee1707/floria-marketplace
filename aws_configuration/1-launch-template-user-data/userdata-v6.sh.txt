@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "Booted from M5 Golden AMI" > /var/log/m5-golden-ami.log
